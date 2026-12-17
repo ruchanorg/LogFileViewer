@@ -16,14 +16,15 @@
             </div>
             <div class="card-body">
                 <form asp-action="AddFolder" method="post">
+                    <div asp-validation-summary="ModelOnly" class="text-danger mb-3"></div>
                     <div class="mb-3">
                         <label for="name" class="form-label">Display Name</label>
-                        <input type="text" id="name" name="Name" class="form-control" required />
+                        <input type="text" id="name" name="Name" value="@Model?.Name" class="form-control" required />
                         <div class="form-text">A friendly name to identify this log folder</div>
                     </div>
                     <div class="mb-3">
                         <label for="path" class="form-label">Folder Path</label>
-                        <input type="text" id="path" name="Path" class="form-control" required />
+                        <input type="text" id="path" name="Path" value="@Model?.Path" class="form-control" required />
                         <div class="form-text">
                             Can be a relative path (e.g., logs/app1) or an absolute path (e.g., C:\logs\app1)
                         </div>

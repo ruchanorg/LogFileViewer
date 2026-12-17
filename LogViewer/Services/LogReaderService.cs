@@ -105,7 +105,8 @@ namespace LogViewer.Services
                     }
                 }
                 
-                foreach (var file in allFiles)
+                // On Windows *.log and *.LOG match the same files, so drop the duplicates
+                foreach (var file in allFiles.Distinct(StringComparer.Ordinal))
                 {
                     try
                     {
@@ -129,8 +130,25 @@ namespace LogViewer.Services
                 _logger.LogError(ex, "Error accessing directory {Path}", basePath);
             }
             
-            // Sort by modification date (newest first)
-            return fileInfos.OrderByDescending(f => f.ModificationDate).ToList();
+            // Newest first: by the date in a log-yyyy-MM-dd.log name, otherwise by modification date
+            return fileInfos
+                .OrderByDescending(f => GetDateFromFileName(f.FileName) ?? f.ModificationDate)
+                .ThenByDescending(f => f.ModificationDate)
+                .ToList();
+        }
+
+        private static readonly Regex DailyFileName = new Regex(@"^log-(\d{4}-\d{2}-\d{2})\.log$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        /// <summary>The day of a daily log file named log-yyyy-MM-dd.log, or null for other names.</summary>
+        public static DateTime? GetDateFromFileName(string fileName)
+        {
+            var match = DailyFileName.Match(fileName);
+            if (match.Success && DateTime.TryParseExact(match.Groups[1].Value, "yyyy-MM-dd",
+                    System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var day))
+            {
+                return day;
+            }
+            return null;
         }
 
         private string GetAbsolutePath(string path)
@@ -153,10 +171,35 @@ namespace LogViewer.Services
             return path;
         }
 
+        private static readonly string[] AllowedExtensions = { ".txt", ".log" };
+
+        /// <summary>True if the name is a plain .txt/.log file name with no directory parts.</summary>
+        public static bool IsSafeFileName(string? fileName)
+        {
+            return !string.IsNullOrWhiteSpace(fileName)
+                && fileName.IndexOfAny(new[] { '/', '\\' }) < 0
+                && fileName != "." && fileName != ".."
+                && Path.GetFileName(fileName) == fileName
+                && AllowedExtensions.Contains(Path.GetExtension(fileName), StringComparer.OrdinalIgnoreCase);
+        }
+
         public async Task<List<LogEntry>> ReadLogFileAsync(string folderPath, string fileName, LogFilterOptions? filterOptions = null)
         {
-            var fullPath = Path.Combine(GetAbsolutePath(folderPath), fileName);
             var entries = new List<LogEntry>();
+            if (!IsSafeFileName(fileName))
+            {
+                _logger.LogWarning("Rejected unsafe log file name: {File}", fileName);
+                return entries;
+            }
+
+            var basePath = Path.GetFullPath(GetAbsolutePath(folderPath));
+            var fullPath = Path.GetFullPath(Path.Combine(basePath, fileName));
+            if (!string.Equals(Path.GetDirectoryName(fullPath), Path.TrimEndingDirectorySeparator(basePath),
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            {
+                _logger.LogWarning("Rejected log file outside its folder: {Path}", fullPath);
+                return entries;
+            }
             
             _logger.LogInformation("Reading log file: {Path}", fullPath);
             

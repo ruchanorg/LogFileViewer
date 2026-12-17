@@ -60,6 +60,14 @@ public class HomeController : Controller
             }
         }
 
+        // Only folders from the configured list may be opened
+        if (!string.IsNullOrEmpty(folder) && _adminService.FindLogFolder(folder) == null)
+        {
+            _logger.LogWarning("Rejected folder that is not configured: {Folder}", folder);
+            folder = string.Empty;
+            file = string.Empty;
+        }
+
         // Set default folder if none is selected
         if (string.IsNullOrEmpty(folder) && viewModel.LogFolders.Any())
         {
@@ -136,6 +144,13 @@ public class HomeController : Controller
             {
                 _logger.LogWarning("Folder or file is empty - Folder: {Folder}, File: {File}", request.Folder, request.File);
                 return Json(new { success = false, message = "Folder and file are required" });
+            }
+
+            // Only configured folders, and only plain file names inside them, may be read
+            if (_adminService.FindLogFolder(request.Folder) == null || !LogReaderService.IsSafeFileName(request.File))
+            {
+                _logger.LogWarning("Rejected log request - Folder: {Folder}, File: {File}", request.Folder, request.File);
+                return Json(new { success = false, message = "Log file not found" });
             }
 
             // Ensure FilterOptions is not null

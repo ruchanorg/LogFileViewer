@@ -1,0 +1,101 @@
+name: Deploy to VPS
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-logfileviewer
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/ruchanorg/logfileviewer   # GHCR image names must be lowercase
+  CONTAINER: logfileviewer
+  APP_DIR: /srv/apps/LogFileViewer
+  LOGS_DIR: /srv/logs
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:latest
+
+  deploy:
+    needs: build
+    runs-on: [self-hosted, vps]
+    permissions:
+      packages: read
+    steps:
+      - name: Check settings
+        env:
+          HOST_PORT: ${{ vars.HOST_PORT }}
+          ADMIN_USERNAME: ${{ secrets.ADMIN_USERNAME }}
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+        run: |
+          missing=0
+          [ -n "$HOST_PORT" ]      || { echo "::error::Set the HOST_PORT repository variable"; missing=1; }
+          [ -n "$ADMIN_USERNAME" ] || { echo "::error::Set the ADMIN_USERNAME repository secret"; missing=1; }
+          [ -n "$ADMIN_PASSWORD" ] || { echo "::error::Set the ADMIN_PASSWORD repository secret"; missing=1; }
+          exit $missing
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run new container
+        env:
+          HOST_PORT: ${{ vars.HOST_PORT }}
+          AdminCredentials__Username: ${{ secrets.ADMIN_USERNAME }}
+          AdminCredentials__Password: ${{ secrets.ADMIN_PASSWORD }}
+        run: |
+          docker pull "$IMAGE:${{ github.sha }}"
+          docker rm -f "$CONTAINER" 2>/dev/null || true
+          docker run -d \
+            --name "$CONTAINER" \
+            --restart unless-stopped \
+            -p "127.0.0.1:$HOST_PORT:8080" \
+            -v "$APP_DIR/config:/app/config" \
+            -v "$LOGS_DIR:/logs:ro" \
+            -e AdminCredentials__Username \
+            -e AdminCredentials__Password \
+            -e TZ=Asia/Kathmandu \
+            "$IMAGE:${{ github.sha }}"
+
+      - name: Health check
+        env:
+          HOST_PORT: ${{ vars.HOST_PORT }}
+        run: |
+          for i in $(seq 1 20); do
+            if curl -fsS "http://127.0.0.1:$HOST_PORT/health" >/dev/null; then
+              echo "Healthy"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::Health check failed"
+          docker logs --tail 100 "$CONTAINER"
+          exit 1
+
+      - name: Remove old images
+        if: always()
+        run: docker image prune -f >/dev/null || true

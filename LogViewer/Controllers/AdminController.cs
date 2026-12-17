@@ -33,8 +33,12 @@ namespace LogViewer.Controllers
         {
             if (ModelState.IsValid)
             {
-                _adminService.AddLogFolder(folder.Name, folder.Path);
-                return RedirectToAction(nameof(Index));
+                var error = _adminService.AddLogFolder(folder.Name, folder.Path);
+                if (error == null)
+                {
+                    return RedirectToAction(nameof(Index));
+                }
+                ModelState.AddModelError(string.Empty, error);
             }
             return View(folder);
         }

@@ -1,7 +1,22 @@
 using LogViewer.Services;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Authentication.Cookies;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Outside Development, refuse to start unless a real admin login is supplied,
+// e.g. via the AdminCredentials__Username / AdminCredentials__Password environment variables.
+if (!builder.Environment.IsDevelopment())
+{
+    var admin = builder.Configuration.GetSection("AdminCredentials").Get<LogViewer.Models.AdminConfig>();
+    if (admin is null
+        || string.IsNullOrWhiteSpace(admin.Username) || admin.Username.StartsWith("<")
+        || string.IsNullOrWhiteSpace(admin.Password) || admin.Password.StartsWith("<"))
+    {
+        throw new InvalidOperationException(
+            "Admin login is not configured. Set the AdminCredentials__Username and AdminCredentials__Password environment variables.");
+    }
+}
 
 // Add services to the container.
 builder.Services.AddControllersWithViews();
@@ -17,6 +32,11 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         options.ExpireTimeSpan = TimeSpan.FromDays(1);
         options.SlidingExpiration = true;
     });
+
+// Keep the cookie-signing keys in config/keys (a volume in Docker) so logins survive redeploys
+builder.Services.AddDataProtection()
+    .SetApplicationName("LogViewer")
+    .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(builder.Environment.ContentRootPath, "config", "keys")));
 
 // Add custom services
 builder.Services.AddScoped<LogReaderService>();
@@ -38,6 +58,8 @@ app.UseRouting();
 
 app.UseAuthentication();
 app.UseAuthorization();
+
+app.MapGet("/health", () => Results.Text("ok"));
 
 app.MapControllerRoute(
     name: "default",

@@ -365,3 +365,6 @@ FodyWeavers.xsd
 # log folder
 /LogViewer/config/logfolders.json
 */appsettings.Development.json
+
+# Runtime config written by the app (folder list, data-protection keys)
+LogViewer/config/

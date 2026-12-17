@@ -33,13 +33,16 @@ namespace LogViewer.Services
 
         public AdminConfig GetAdminConfig()
         {
-            return _configuration.GetSection("AdminCredentials").Get<AdminConfig>() ?? 
-                new AdminConfig { Username = "admin", Password = "admin" };
+            return _configuration.GetSection("AdminCredentials").Get<AdminConfig>() ?? new AdminConfig();
         }
 
         public bool ValidateLogin(string username, string password)
         {
             var adminConfig = GetAdminConfig();
+            if (string.IsNullOrEmpty(adminConfig.Username) || string.IsNullOrEmpty(adminConfig.Password))
+            {
+                return false;
+            }
             return username == adminConfig.Username && password == adminConfig.Password;
         }
 
@@ -49,7 +52,75 @@ namespace LogViewer.Services
                 new List<LogFolderConfig>();
         }
 
+        public const string DefaultLogRoot = "/logs";
+
+        /// <summary>
+        /// Root folder for all logs: config key "LogRoot" (env var LogRoot), default /logs.
+        /// Only folders inside it can be viewed or added, and every subfolder of it is listed automatically.
+        /// </summary>
+        public string LogRoot
+        {
+            get
+            {
+                var root = _configuration["LogRoot"];
+                return Path.GetFullPath(string.IsNullOrWhiteSpace(root) ? DefaultLogRoot : root);
+            }
+        }
+
+        public bool IsInsideLogRoot(string path)
+        {
+            var root = LogRoot;
+            if (string.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path))
+            {
+                return false;
+            }
+
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            var trimmedRoot = Path.TrimEndingDirectorySeparator(root);
+            return full.Equals(trimmedRoot, comparison)
+                || full.StartsWith(trimmedRoot + Path.DirectorySeparatorChar, comparison);
+        }
+
+        /// <summary>Returns the configured folder whose Path is exactly <paramref name="path"/>, or null.</summary>
+        public LogFolderConfig? FindLogFolder(string? path)
+        {
+            if (string.IsNullOrEmpty(path))
+            {
+                return null;
+            }
+            return GetLogFolders().FirstOrDefault(f => f.Path == path);
+        }
+
         public List<LogFolderConfig> GetLogFolders()
+        {
+            var folders = GetSavedLogFolders()
+                .Where(f => IsInsideLogRoot(f.Path))
+                .ToList();
+
+            var root = LogRoot;
+            if (Directory.Exists(root))
+            {
+                var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                foreach (var dir in Directory.GetDirectories(root).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (!folders.Any(f => Path.IsPathRooted(f.Path) &&
+                            Path.TrimEndingDirectorySeparator(Path.GetFullPath(f.Path)).Equals(dir, comparison)))
+                    {
+                        folders.Add(new LogFolderConfig
+                        {
+                            Name = Path.GetFileName(dir),
+                            Path = dir,
+                            IsAutoDiscovered = true
+                        });
+                    }
+                }
+            }
+
+            return folders;
+        }
+
+        private List<LogFolderConfig> GetSavedLogFolders()
         {
             if (!File.Exists(_configFilePath))
             {
@@ -79,21 +150,30 @@ namespace LogViewer.Services
             File.WriteAllText(_configFilePath, json);
         }
 
-        public void AddLogFolder(string name, string path)
+        /// <summary>Adds a folder. Returns an error message, or null on success.</summary>
+        public string? AddLogFolder(string name, string path)
         {
-            var folders = GetLogFolders();
+            if (!IsInsideLogRoot(path))
+            {
+                return $"The folder must be an absolute path inside {LogRoot}.";
+            }
+
+            var folders = GetSavedLogFolders();
             
             // Check if a folder with the same name already exists
-            if (!folders.Any(f => f.Name == name))
+            if (folders.Any(f => f.Name == name))
             {
-                folders.Add(new LogFolderConfig { Name = name, Path = path });
-                SaveLogFolders(folders);
+                return "A folder with this name already exists.";
             }
+
+            folders.Add(new LogFolderConfig { Name = name, Path = path });
+            SaveLogFolders(folders);
+            return null;
         }
 
         public void RemoveLogFolder(string name)
         {
-            var folders = GetLogFolders();
+            var folders = GetSavedLogFolders();
             folders.RemoveAll(f => f.Name == name);
             SaveLogFolders(folders);
         }
